@@ -105,7 +105,7 @@ repos:
           - pylint[spelling]==4.1.4 # pypi
           - ruff==0.17.6 # pypi
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 44.261.1
+    rev: 44.263.5
     hooks:
       - id: renovate-config-validator
   - repo: https://github.com/astral-sh/ruff-pre-commit
