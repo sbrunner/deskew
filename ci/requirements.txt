@@ -1,4 +1,4 @@
-c2cciutils==1.7.5
+c2cciutils==1.8.1
 poetry==2.5.2
 pre-commit==4.7.0
 poetry-plugin-export==1.10.2
