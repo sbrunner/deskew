@@ -629,7 +629,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tag-publish", extras = ["pypi"], specifier = "==1.4.3" }]
+requires-dist = [{ name = "tag-publish", extras = ["pypi"], specifier = "==1.4.4" }]
 
 [[package]]
 name = "pycparser"
@@ -908,7 +908,7 @@ wheels = [
 
 [[package]]
 name = "tag-publish"
-version = "1.4.3"
+version = "1.4.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "githubkit" },
@@ -916,9 +916,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "security-md" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3c/39/f65d9ea637a340863e8363953db79b16742ede671b36586d27ee5887c654/tag_publish-1.4.3.tar.gz", hash = "sha256:3cb3808d8b6fbd129329227e7b0384f6982e160da0c6fd8bbbbbf768f7ceda16", size = 34368, upload-time = "2026-11-28T17:40:08.653Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/51/dd529b2f1ab5ebcd0acfb52301dc879185bb8c4ce636208ac76f580755e2/tag_publish-1.4.4.tar.gz", hash = "sha256:bf7bbc646c1dc32948950e3f2da924cce81f00d2a28f0e40eea10a0cbd613618", size = 34669, upload-time = "2026-12-01T09:05:00.477Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/28/9d29066ae2392e618ea583acc16d8a492dc2b22249ef5795309fd4d5d88a/tag_publish-1.4.3-py3-none-any.whl", hash = "sha256:55ef4004716b6bf1fdb3839aaa9266d864157f44903b2fcfffede2a112f024cb", size = 34086, upload-time = "2026-11-28T17:40:07.295Z" },
+    { url = "https://files.pythonhosted.org/packages/97/88/eacd33f058e1118d1ab65cb20fd1967d2bbde904b0a22ec9d06e1458c2db/tag_publish-1.4.4-py3-none-any.whl", hash = "sha256:b16f7c493b4010787c7331181843f531c1f7189a3db1be2336d5fad3e4d4da22", size = 34084, upload-time = "2026-12-01T09:04:59.562Z" },
 ]
 
 [package.optional-dependencies]
