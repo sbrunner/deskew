@@ -1,8 +1,9 @@
 # Copyright (c) 2019-2026, Stéphane Brunner
 
-import subprocess  # nosec
-import tempfile
 import warnings
+from collections import Counter
+from io import BytesIO
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -10,19 +11,45 @@ import numpy.typing as npt
 from skimage.color import rgb2gray, rgba2rgb
 from skimage.feature import canny
 from skimage.transform import hough_line, hough_line_peaks
+from skimage.util import img_as_float
 
 if TYPE_CHECKING:
     from typing import TypeAlias
 
     import matplotlib.projections.polar
 
-    ImageType: TypeAlias = npt.NDArray[np.integer[Any] | np.floating[Any]]
+    ImageType: TypeAlias = npt.NDArray[np.bool_ | np.integer[Any] | np.floating[Any]]
     ImageTypeUint64: TypeAlias = npt.NDArray[np.uint8]
     ImageTypeFloat64: TypeAlias = npt.NDArray[np.float64]
 else:
     ImageType = np.ndarray
     ImageTypeUint64 = np.ndarray
     ImageTypeFloat64 = np.ndarray
+
+_plot_lock = Lock()
+
+
+def _grayscale(image: ImageType) -> ImageType:
+    """Composite straight alpha against white paper before detecting edges."""
+    if image.ndim == 2:
+        return image
+    if image.ndim != 3 or image.shape[2] not in (1, 2, 3, 4):
+        message = f"Expected an image of shape (H, W) or (H, W, 1-4), got {image.shape}"
+        raise ValueError(message)
+    if image.shape[2] == 1:
+        return image[..., 0]
+    if image.shape[2] == 2:
+        channels: ImageTypeFloat64 = img_as_float(image)  # type: ignore[no-untyped-call]
+        gray, alpha = channels[..., 0], channels[..., 1]
+        return np.asarray(gray * alpha + (1 - alpha))
+    if image.shape[2] == 4:
+        image = rgba2rgb(image)  # type: ignore[no-untyped-call]
+    return np.asarray(rgb2gray(image))
+
+
+def _angle_bins(columns: npt.NDArray[np.intp], period: int) -> npt.NDArray[np.intp]:
+    """Fold Hough columns in half-bin units, exact even for odd grid sizes."""
+    return (2 * columns + period // 2) % period - period // 2
 
 
 def determine_skew_dev(
@@ -42,17 +69,21 @@ def determine_skew_dev(
     ],
 ]:
     """Calculate skew angle."""
-    num_angles = round(np.pi / min_deviation)
-    imagergb = rgba2rgb(image) if len(image.shape) == 3 and image.shape[2] == 4 else image  # type: ignore[no-untyped-call]
-    img = rgb2gray(imagergb) if len(imagergb.shape) == 3 else imagergb
-    edges = canny(img, sigma=sigma)  # type: ignore[no-untyped-call]
+    if not np.isfinite(min_deviation) or min_deviation <= 0:
+        message = "min_deviation must be finite and positive"
+        raise ValueError(message)
+    num_angles = max(1, round(np.pi / min_deviation))
+    edges = canny(_grayscale(image), sigma=sigma)  # type: ignore[no-untyped-call]
     out, angles, distances = hough_line(edges, np.linspace(-np.pi / 2, np.pi / 2, num_angles, endpoint=False))  # type: ignore[no-untyped-call]
     hough_line_out = (out, angles, distances)
 
+    min_distance = 9
     hspace, angles_peaks, dists = hough_line_peaks(  # type: ignore[no-untyped-call]
         out,
         angles,
         distances,
+        min_distance=min_distance,
+        min_angle=max(1, round(num_angles * 10 / 180)),  # Suppress within 10 degrees, not 10 bins.
         num_peaks=num_peaks,
         threshold=0.05 * np.max(out),
     )
@@ -61,39 +92,46 @@ def determine_skew_dev(
     if len(angles_peaks) == 0:
         return None, (hough_line_out, hough_line_peaks_out, ({}, {}))
 
-    freqs_original: dict[np.float64, int] = {}
-    for peak in angles_peaks:
-        freqs_original.setdefault(peak, 0)
-        freqs_original[peak] += 1
-
-    angles_peaks_corrected = [
-        (a % np.pi - np.pi / 2) if angle_pm_90 else ((a + np.pi / 4) % (np.pi / 2) - np.pi / 4)
-        for a in angles_peaks
-    ]
-    angles_peaks_filtred = (
-        [a for a in angles_peaks_corrected if a >= min_angle]
-        if min_angle is not None
-        else angles_peaks_corrected
-    )
-    angles_peaks_filtred = (
-        [a for a in angles_peaks_filtred if a <= max_angle] if max_angle is not None else angles_peaks_filtred
-    )
-    if not angles_peaks_filtred:
+    # Fold integer indices so perpendicular lines coincide exactly. Half-bin
+    # units also represent a quarter turn when the grid has an odd size.
+    columns = np.searchsorted(angles, angles_peaks)
+    period = 2 * num_angles if angle_pm_90 else num_angles
+    bins = _angle_bins(columns, period)
+    corrected = np.deg2rad(90 * bins / num_angles)
+    keep = np.ones_like(bins, dtype=bool)
+    if min_angle is not None:
+        keep &= corrected >= min_angle
+    if max_angle is not None:
+        keep &= corrected <= max_angle
+    if not keep.any():
         return None, (hough_line_out, hough_line_peaks_out, ({}, {}))
 
-    freqs: dict[np.float64, int] = {}
-    for peak in angles_peaks_filtred:
-        freqs.setdefault(peak, 0)
-        freqs[peak] += 1
+    # Debug histograms describe peak counts, independently of voting weights.
+    freqs_original = dict(Counter(angles_peaks))
+    freqs = dict(Counter(corrected[keep]))
 
-    sorted_keys = sorted(freqs.keys(), key=freqs.get, reverse=True)  # type: ignore[arg-type]
-    max_freq = freqs[sorted_keys[0]]
+    # At 45 degrees a distance bin can contain two pixel diagonals. Measure
+    # excess support over three rows relative to the local background, so
+    # alternating high/low counts on the pixel grid don't look like lines.
+    rows = np.searchsorted(distances, dists[keep])
+    offsets = np.arange(-min_distance, min_distance + 1)
+    neighborhood = out[np.clip(rows[:, None] + offsets, 0, len(distances) - 1), columns[keep, None]]
+    support = neighborhood[:, abs(offsets) <= 1].sum(axis=1) - 3 * neighborhood.mean(axis=1)
+    # Limit the influence of isolated scanner borders before squaring.
+    # Raw peak heights give a stable scale even when most of the excess
+    # values are near zero (e.g. diagonal grid artifacts).
+    heights = hspace[keep]
+    weights = np.clip(support, 0, 1.5 * np.median(heights)) ** 2 if np.any(support > 0) else heights
 
-    angle = None
-    for sorted_key in sorted_keys:
-        if freqs[sorted_key] == max_freq:
-            angle = sorted_key
-            break
+    # Pool within half a degree using a circular Epanechnikov kernel.
+    # Pick an observed angle so bounds and debug highlights agree.
+    radius = num_angles / 180  # Half-bins in half a degree.
+    indices = bins[keep] % period
+    votes = np.bincount(indices, weights=weights, minlength=period)
+    offsets = np.arange(-int(radius), int(radius) + 1)
+    kernel = 1 - (offsets / radius) ** 2
+    scores = np.convolve(np.pad(votes, int(radius), mode="wrap"), kernel, mode="valid")
+    angle = corrected[keep][np.argmax(scores[indices])]
 
     return (
         angle,
@@ -112,7 +150,8 @@ def determine_skew_debug_images(
 ) -> tuple[np.float64 | None, list[tuple[str, ImageType]]]:
     """Calculate skew angle, and return images useful for debugging."""
     import cv2  # pylint: disable=import-outside-toplevel # noqa: PLC0415
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel # noqa: PLC0415
+    from matplotlib.backends.backend_agg import FigureCanvasAgg  # pylint: disable=import-outside-toplevel # noqa: PLC0415
+    from matplotlib.figure import Figure  # pylint: disable=import-outside-toplevel # noqa: PLC0415
 
     min_angle = np.deg2rad(min_angle) if min_angle is not None else None
     max_angle = np.deg2rad(max_angle) if max_angle is not None else None
@@ -159,12 +198,27 @@ def determine_skew_debug_images(
             else:
                 limits2.append((max_angle_limit2, min_angle_limit2))
 
-    debug_images = []
+    debug_images: list[tuple[str, ImageType]] = []
+
+    def save_plot(fig: Figure, name: str) -> None:
+        with BytesIO() as buffer:
+            FigureCanvasAgg(fig)
+            # Layout and drawing both access Matplotlib's shared font caches.
+            with _plot_lock:
+                fig.tight_layout()
+                fig.savefig(buffer, format="png", facecolor="white")
+            data = np.frombuffer(buffer.getvalue(), dtype=np.uint8)
+            plot = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            if plot is None:
+                message = "Unable to decode debug plot"
+                raise ValueError(message)
+            debug_images.append((name, plot))
 
     # Hough transform
     hspace, theta, distances = hough_line_data
-    del theta, distances
-    _, axe = plt.subplots(figsize=(15, 5))
+    del distances
+    fig = Figure(figsize=(15, 5))
+    axe = fig.subplots()
 
     axe.imshow(
         np.log(1 + hspace),
@@ -204,33 +258,32 @@ def determine_skew_debug_images(
             color="lightblue",
         )
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-
-        debug_images.append(("hough_transform", cv2.imread(file.name)))
+    save_plot(fig, "hough_transform")
 
     # Detected lines
-    _, axe = plt.subplots(figsize=(image.shape[0] / 100, image.shape[1] / 100))
+    # Leave room for the title even on small input crops.
+    fig = Figure(figsize=(max(2, image.shape[0] / 100), max(2, image.shape[1] / 100)))
+    axe = fig.subplots()
 
-    axe.imshow(image, cmap="gray")
+    display = image
+    if image.ndim == 3:
+        if image.shape[2] <= 2:
+            display = _grayscale(image)
+        elif image.dtype != np.uint8:
+            # Matplotlib expects RGB(A) as bytes or floats in [0, 1].
+            display = img_as_float(image)  # type: ignore[no-untyped-call]
+    axe.imshow(display, cmap="gray")
     axe.set_ylim((image.shape[0], 0))
     axe.set_axis_off()
     axe.set_title("Detected lines")
 
-    for _, line_angle, dist in zip(*hough_line_peaks_data, strict=False):
+    _, peaks, dists = hough_line_peaks_data
+    columns = np.searchsorted(theta, peaks)
+    bins = _angle_bins(columns, 2 * len(theta) if angle_pm_90 else len(theta))
+    folded = dict(zip(peaks, np.deg2rad(90 * bins / len(theta)), strict=True))
+    for line_angle, dist in zip(peaks, dists, strict=True):
         (coord0x, coord0y) = dist * np.array([np.cos(line_angle), np.sin(line_angle)])
-        angle2 = (
-            (line_angle % np.pi - np.pi / 2)
-            if angle_pm_90
-            else ((line_angle + np.pi / 4) % (np.pi / 2) - np.pi / 4)
-        )
-        diff = float(abs(angle2 - skew_angle)) if skew_angle is not None else 999.0
-        if diff < 0.001:
+        if folded[line_angle] == skew_angle:
             axe.axline(
                 (coord0x, coord0y),
                 slope=np.tan(line_angle + np.pi / 2),
@@ -248,29 +301,22 @@ def determine_skew_debug_images(
                 transform_rotates_text=True,
             )
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-        image = cv2.imread(file.name)  # type: ignore[assignment]
-        debug_images.append(("detected_lines", cv2.imread(file.name)))
+    save_plot(fig, "detected_lines")
 
-    _, (axe0, axe1) = plt.subplots(1, 2, figsize=(15, 6), subplot_kw={"polar": True})
+    fig = Figure(figsize=(15, 6))
+    axe0, axe1 = fig.subplots(1, 2, subplot_kw={"polar": True})
 
     axe0.set_title("Original detected angles")
     axe1.set_title("Corrected angles")
 
     def fill_polar(
         axe: "matplotlib.projections.polar.PolarAxes",
-        freqs: dict[np.float64, int],
+        points: list[tuple[np.float64, int]],
         angles: list[float],
         limits: list[tuple[float, float]],
         half: bool = False,
     ) -> None:
-        axe.scatter(list(freqs.keys()), list(freqs.values()))
+        axe.scatter([a for a, _ in points], [count for _, count in points])
         axe.set_theta_zero_location("N")
         axe.grid(visible=True)
         if half:
@@ -289,20 +335,15 @@ def determine_skew_debug_images(
             if limit_max != np.pi / 2 and (not half or -np.pi / 4 < limit_max < np.pi / 4):
                 axe.axvline(limit_max)
 
-    fill_polar(axe0, freqs0, skew_angles0, limits2)
-    fill_polar(axe1, freqs, [] if skew_angle is None else [float(skew_angle)], limits, not angle_pm_90)
+    # Preserve the separate horizontal and vertical contributions in the
+    # plot even when both normals vote for the same corrected angle.
+    points = [(folded[a], n) for a, n in freqs0.items() if folded[a] in freqs]
+    fill_polar(axe0, list(freqs0.items()), skew_angles0, limits2)
+    fill_polar(axe1, points, [] if skew_angle is None else [float(skew_angle)], limits, not angle_pm_90)
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-        image = cv2.imread(file.name)  # type: ignore[assignment]
-        debug_images.append(("polar_angles", cv2.imread(file.name)))
+    save_plot(fig, "polar_angles")
 
-    return None if skew_angle is None else np.rad2deg(skew_angle), debug_images  # type: ignore[return-value]
+    return None if skew_angle is None else np.rad2deg(skew_angle), debug_images
 
 
 def determine_skew(
@@ -321,7 +362,8 @@ def determine_skew(
     Parameters
     ----------
     image: np.ndarray
-        Input image
+        Grayscale (H, W) or (H, W, 1), grayscale with alpha, RGB or RGBA image.
+        Alpha is composited onto white. Floating-point images should use the range [0, 1].
     sigma: float
         Standard deviation of Gaussian filter
     num_peaks: int
@@ -329,13 +371,13 @@ def determine_skew(
     num_angles: int
         Number of angles to consider
     angle_pm_90: bool
-        Consider angles in the range [-180, 180] instead of [-90, 90]
+        Consider angles in the range [-90, 90) instead of [-45, 45).
     min_angle: float
         Minimum angle to consider
     max_angle: float
         Maximum angle to consider
     min_deviation: float
-        Minimum deviation between angles
+        Hough grid spacing in degrees. Finer grids increase runtime and memory use.
 
     Returns
     -------
@@ -343,6 +385,9 @@ def determine_skew(
         Skew angle in degrees, None if no skew will be found
     """
     if num_angles is not None:
+        if not isinstance(num_angles, (int, np.integer)) or num_angles < 1:
+            message = "num_angles must be a positive integer"
+            raise ValueError(message)
         min_deviation = 180 / num_angles
         warnings.warn("num_angles is deprecated, please use min_deviation", DeprecationWarning, stacklevel=2)
 
