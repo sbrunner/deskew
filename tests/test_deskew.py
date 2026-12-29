@@ -8,10 +8,12 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 import pytest
+from PIL import Image
 from skimage import io
 from skimage.metrics import structural_similarity
 
-from deskew import determine_skew, determine_skew_debug_images
+from deskew import ImageType, determine_skew, determine_skew_debug_images, determine_skew_dev
+from deskew.cli import main
 
 NpNdarrayInt = npt.NDArray[np.uint8]
 
@@ -130,3 +132,153 @@ def test_debug_images_in_worker_threads(monkeypatch: pytest.MonkeyPatch) -> None
         for (name, plot), (expected_name, expected_plot) in zip(plots, expected_plots, strict=True):
             assert name == expected_name
             np.testing.assert_array_equal(plot, expected_plot, strict=True)
+
+
+def _tilt(page: NpNdarrayInt, correction: float) -> NpNdarrayInt:
+    height, width = page.shape
+    transform = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), -correction, 1)
+    return np.asarray(cv2.warpAffine(page, transform, (width, height), borderValue=255), dtype=np.uint8)
+
+
+def _ruled_page() -> NpNdarrayInt:
+    page = np.full((320, 640), 255, dtype=np.uint8)
+    for y in range(40, 300, 24):
+        page[y : y + 4, 36:604] = 0
+    return page
+
+
+@pytest.mark.parametrize("mode", ["1", "P", "I;16", "LA", "RGBA"])
+def test_png_modes(mode: str, tmp_path: Path) -> None:
+    page = _tilt(_ruled_page(), -2.35)
+    if mode in {"LA", "RGBA"}:
+        # Only alpha defines the lines. Transparent pixels contain unrelated data.
+        hidden = np.random.default_rng(746).integers(0, 256, page.shape, dtype=np.uint8)
+        ink = np.where(page == 255, hidden, 0)
+        png = Image.fromarray(np.dstack([ink] * (len(mode) - 1) + [255 - page]))
+    elif mode == "I;16":
+        png = Image.fromarray(page.astype(np.uint16) * 257)
+    elif mode == "P":
+        png = Image.fromarray(page).quantize(colors=4)
+    else:
+        png = Image.fromarray(page > 127)
+    assert png.mode == mode
+    path = tmp_path / "scan.png"
+    png.save(path)
+    decoded = io.imread(str(path))
+    assert determine_skew(decoded, min_deviation=0.1) == pytest.approx(-2.35, abs=0.1)
+
+
+def test_cli_grayscale_alpha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "la.png"
+    page = _tilt(_ruled_page(), -2.35)
+    Image.fromarray(np.dstack((np.zeros_like(page), 255 - page))).save(path)
+    monkeypatch.setattr("sys.argv", ["deskew", "--num-angles", "1800", str(path)])
+    main()
+    assert float(capsys.readouterr().out.split()[-1]) == pytest.approx(-2.35, abs=0.1)
+
+
+@pytest.mark.parametrize("shape", [(), (64,), (40, 64, 0), (40, 64, 5), (1, 40, 64, 3)])
+def test_invalid_shape(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="shape"):
+        determine_skew(np.zeros(shape, dtype=np.uint8))
+
+
+@pytest.mark.parametrize("value", [0, -1, np.nan, np.inf, -np.inf])
+def test_invalid_deviation(value: float) -> None:
+    with pytest.raises(ValueError, match="min_deviation"):
+        determine_skew(_ruled_page(), min_deviation=value)
+    with pytest.raises(ValueError, match="min_deviation"):
+        determine_skew_dev(_ruled_page(), min_deviation=value)
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_invalid_num_angles(
+    value: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(ValueError, match="num_angles"):
+        determine_skew(_ruled_page(), num_angles=value)
+    monkeypatch.setattr("sys.argv", ["deskew", "--num-angles", str(value), "scan.png"])
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert "--num-angles must be" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["L1", "LA", "RGBA", "bool", "bool RGB", "uint16", "uint16 RGB"])
+def test_debug_modes(mode: str, caplog: pytest.LogCaptureFixture) -> None:
+    page = _tilt(_ruled_page(), -3)
+    image: ImageType
+    if mode == "L1":
+        image = page[..., None]
+    elif mode in {"LA", "RGBA"}:
+        image = np.dstack([np.zeros_like(page)] * (len(mode) - 1) + [255 - page])
+    else:
+        image = page > 127 if mode.startswith("bool") else page.astype(np.uint16) * 257
+        if mode.endswith("RGB"):
+            image = np.dstack([image] * 3)
+    assert determine_skew(image) == pytest.approx(-3)
+    angle, plots = determine_skew_debug_images(image)
+    assert angle == pytest.approx(-3)
+    assert len(plots) == 3
+    assert all(plot.ndim == 3 and np.ptp(plot) > 0 for _, plot in plots)
+    assert "Clipping input data" not in caplog.text
+
+
+def test_cli_blank_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, output = tmp_path / "blank.png", tmp_path / "out.png"
+    page = np.full((80, 120), 60000, dtype=np.uint16)
+    Image.fromarray(page).save(source)
+    monkeypatch.setattr("sys.argv", ["deskew", "-o", str(output), str(source)])
+    main()
+    assert "unrotated" in capsys.readouterr().err
+    np.testing.assert_array_equal(io.imread(output), page, strict=True)
+
+
+@pytest.mark.parametrize(
+    ("mode", "background", "expected"),
+    [
+        ("L", "123", (123,)),
+        ("L", "30,45,90", (55,)),
+        ("RGB", "17,127,255", (17, 127, 255)),
+        ("LA", "180", (180, 255)),
+        ("LA", "0,73", (0, 73)),
+        ("RGBA", "255,255,255", (255, 255, 255, 255)),
+        ("RGBA", "15,80,255,33", (15, 80, 255, 33)),
+    ],
+)
+def test_cli_background(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    background: str,
+    expected: tuple[int, ...],
+) -> None:
+    source, output = tmp_path / "scan.png", tmp_path / "out.png"
+    page = _tilt(_ruled_page(), 5)
+    Image.fromarray(page).convert(mode).save(source)
+    monkeypatch.setattr("sys.argv", ["deskew", "-o", str(output), "--background", background, str(source)])
+    main()
+    result = io.imread(output)
+    assert result.dtype == np.uint8
+    assert result.shape[0] > page.shape[0]
+    np.testing.assert_array_equal(np.atleast_1d(result[0, 0]), expected)
+    # Constant white pixels stay white even across the interpolated boundary.
+    if mode == "RGBA" and expected[-1] == 255:
+        assert np.all(result[..., 3] == 255)
+        assert np.all(result[:10] == 255)
+    center = result[100:220, 250:390]
+    assert center.min() == 0
+    assert center.max() == 255
+
+
+@pytest.mark.parametrize("color", ["42", "10,20", "1,2,256", "red,green,blue"])
+def test_cli_invalid_background(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, color: str) -> None:
+    source, output = tmp_path / "scan.png", tmp_path / "out.png"
+    Image.fromarray(_ruled_page()).convert("RGBA").save(source)
+    monkeypatch.setattr("sys.argv", ["deskew", "-o", str(output), "--background", color, str(source)])
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert not output.exists()

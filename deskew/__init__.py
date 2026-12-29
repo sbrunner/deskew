@@ -10,13 +10,14 @@ import numpy.typing as npt
 from skimage.color import rgb2gray, rgba2rgb
 from skimage.feature import canny
 from skimage.transform import hough_line, hough_line_peaks
+from skimage.util import img_as_float
 
 if TYPE_CHECKING:
     from typing import TypeAlias
 
     import matplotlib.projections.polar
 
-    ImageType: TypeAlias = npt.NDArray[np.integer[Any] | np.floating[Any]]
+    ImageType: TypeAlias = npt.NDArray[np.bool_ | np.integer[Any] | np.floating[Any]]
     ImageTypeUint64: TypeAlias = npt.NDArray[np.uint8]
     ImageTypeFloat64: TypeAlias = npt.NDArray[np.float64]
 else:
@@ -25,6 +26,24 @@ else:
     ImageTypeFloat64 = np.ndarray
 
 _plot_lock = Lock()
+
+
+def _grayscale(image: ImageType) -> ImageType:
+    """Composite straight alpha against white paper before detecting edges."""
+    if image.ndim == 2:
+        return image
+    if image.ndim != 3 or image.shape[2] not in (1, 2, 3, 4):
+        message = f"Expected an image of shape (H, W) or (H, W, 1-4), got {image.shape}"
+        raise ValueError(message)
+    if image.shape[2] == 1:
+        return image[..., 0]
+    if image.shape[2] == 2:
+        channels: ImageTypeFloat64 = img_as_float(image)  # type: ignore[no-untyped-call]
+        gray, alpha = channels[..., 0], channels[..., 1]
+        return np.asarray(gray * alpha + (1 - alpha))
+    if image.shape[2] == 4:
+        image = rgba2rgb(image)  # type: ignore[no-untyped-call]
+    return np.asarray(rgb2gray(image))
 
 
 def determine_skew_dev(
@@ -44,10 +63,11 @@ def determine_skew_dev(
     ],
 ]:
     """Calculate skew angle."""
+    if not np.isfinite(min_deviation) or min_deviation <= 0:
+        message = "min_deviation must be finite and positive"
+        raise ValueError(message)
     num_angles = round(np.pi / min_deviation)
-    imagergb = rgba2rgb(image) if len(image.shape) == 3 and image.shape[2] == 4 else image  # type: ignore[no-untyped-call]
-    img = rgb2gray(imagergb) if len(imagergb.shape) == 3 else imagergb
-    edges = canny(img, sigma=sigma)  # type: ignore[no-untyped-call]
+    edges = canny(_grayscale(image), sigma=sigma)  # type: ignore[no-untyped-call]
     out, angles, distances = hough_line(edges, np.linspace(-np.pi / 2, np.pi / 2, num_angles, endpoint=False))  # type: ignore[no-untyped-call]
     hough_line_out = (out, angles, distances)
 
@@ -229,7 +249,14 @@ def determine_skew_debug_images(
     fig = Figure(figsize=(max(2, image.shape[0] / 100), max(2, image.shape[1] / 100)))
     axe = fig.subplots()
 
-    axe.imshow(image, cmap="gray")
+    display = image
+    if image.ndim == 3:
+        if image.shape[2] <= 2:
+            display = _grayscale(image)
+        elif image.dtype != np.uint8:
+            # Matplotlib expects RGB(A) as bytes or floats in [0, 1].
+            display = img_as_float(image)  # type: ignore[no-untyped-call]
+    axe.imshow(display, cmap="gray")
     axe.set_ylim((image.shape[0], 0))
     axe.set_axis_off()
     axe.set_title("Detected lines")
@@ -318,7 +345,8 @@ def determine_skew(
     Parameters
     ----------
     image: np.ndarray
-        Input image
+        Grayscale (H, W) or (H, W, 1), grayscale with alpha, RGB or RGBA image.
+        Alpha is composited onto white. Floating-point images should use the range [0, 1].
     sigma: float
         Standard deviation of Gaussian filter
     num_peaks: int
@@ -326,13 +354,13 @@ def determine_skew(
     num_angles: int
         Number of angles to consider
     angle_pm_90: bool
-        Consider angles in the range [-180, 180] instead of [-90, 90]
+        Consider angles in the range [-90, 90) instead of [-45, 45).
     min_angle: float
         Minimum angle to consider
     max_angle: float
         Maximum angle to consider
     min_deviation: float
-        Minimum deviation between angles
+        Hough grid spacing in degrees. Finer grids increase runtime and memory use.
 
     Returns
     -------
@@ -340,6 +368,9 @@ def determine_skew(
         Skew angle in degrees, None if no skew will be found
     """
     if num_angles is not None:
+        if not isinstance(num_angles, (int, np.integer)) or num_angles < 1:
+            message = "num_angles must be a positive integer"
+            raise ValueError(message)
         min_deviation = 180 / num_angles
         warnings.warn("num_angles is deprecated, please use min_deviation", DeprecationWarning, stacklevel=2)
 
