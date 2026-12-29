@@ -1,23 +1,22 @@
 # Copyright (c) 2019-2026, Stéphane Brunner
 
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
+import numpy.typing as npt
 import pytest
 from skimage import io
 from skimage.metrics import structural_similarity
 
 from deskew import determine_skew, determine_skew_debug_images
 
-if TYPE_CHECKING:
-    NpNdarrayInt = np.ndarray[np.uint8, Any]
-else:
-    NpNdarrayInt = np.ndarray
+NpNdarrayInt = npt.NDArray[np.uint8]
 
 
-def check_image(root_folder, image, name, level=0.9999):
+def check_image(root_folder: Path, image: NpNdarrayInt, name: str, level: float = 0.9999) -> None:
     """Check the image."""
     assert image is not None, "Image required"
     expected_name = Path(__file__).parent / f"{name}.expected.png"
@@ -31,7 +30,7 @@ def check_image(root_folder, image, name, level=0.9999):
         cv2.imwrite(str(result_name), image)
         cv2.imwrite(str(expected_name), image)
         pytest.fail("Expected image not found: " + str(expected_name))
-    expected = cv2.imread(str(expected_name))
+    expected = cv2.imdecode(np.fromfile(expected_name, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert expected is not None, "Wrong image: " + str(expected_name)
     score, diff = image_diff(expected, image)
     if diff is None:
@@ -63,13 +62,10 @@ def image_diff(image1: NpNdarrayInt, image2: NpNdarrayInt) -> tuple[float, NpNda
         ("8", pytest.approx(15.0, abs=0.01)),
     ],
 )
-def test_deskew(image, expected_angle):
+def test_deskew(image: str, expected_angle: object) -> None:
     """Test the deskew function."""
-    root_folder = Path("results") / image
-    root_folder.mkdir(parents=True, exist_ok=True)
-
-    image = io.imread(str(Path(__file__).parent / f"deskew-{image}.png"))
-    angle = determine_skew(image)
+    scan = io.imread(str(Path(__file__).parent / f"deskew-{image}.png"))
+    angle = determine_skew(scan)
     assert angle == expected_angle
 
 
@@ -90,7 +86,16 @@ def test_deskew(image, expected_angle):
         (None, None, True, 200, -3, "-90-many-peaks", 0.93),
     ],
 )
-def test_determine_skew_debug_images(min_angle, max_angle, angle_pm_90, num_peaks, expected, postfix, level):
+def test_determine_skew_debug_images(
+    min_angle: float | None,
+    max_angle: float | None,
+    angle_pm_90: bool,
+    num_peaks: int,
+    expected: float | None,
+    postfix: str,
+    level: float,
+    tmp_path: Path,
+) -> None:
     """Test the determine_skew_debug_images function."""
     image = io.imread(str(Path(__file__).parent / "deskew-6.png"))
     angle, debug_images = determine_skew_debug_images(
@@ -100,10 +105,28 @@ def test_determine_skew_debug_images(min_angle, max_angle, angle_pm_90, num_peak
         angle_pm_90=angle_pm_90,
         num_peaks=num_peaks,
     )
+    assert [name for name, _ in debug_images] == ["hough_transform", "detected_lines", "polar_angles"]
     for name, debug_image in debug_images:
-        print(name)
-        check_image("results", debug_image, f"debug-images-{name}{postfix}", level)
+        assert debug_image.dtype == np.uint8
+        check_image(tmp_path, np.asarray(debug_image, dtype=np.uint8), f"debug-images-{name}{postfix}", level)
     if expected is None:
         assert angle is None
     else:
         assert angle == pytest.approx(expected, abs=0.01)
+
+
+def test_debug_images_in_worker_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reject GUI dependencies even when the default backend happens to be Agg.
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+    monkeypatch.setitem(sys.modules, "tkinter", None)
+    images = [io.imread(str(Path(__file__).parent / f"deskew-{name}.png")) for name in ("6", "7")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(determine_skew_debug_images, images))
+
+    for image, (angle, plots) in zip(images, results, strict=True):
+        expected_angle, expected_plots = determine_skew_debug_images(image)
+        assert angle == expected_angle
+        assert len(plots) == 3
+        for (name, plot), (expected_name, expected_plot) in zip(plots, expected_plots, strict=True):
+            assert name == expected_name
+            np.testing.assert_array_equal(plot, expected_plot, strict=True)

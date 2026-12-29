@@ -1,8 +1,8 @@
 # Copyright (c) 2019-2026, Stéphane Brunner
 
-import subprocess  # nosec
-import tempfile
 import warnings
+from io import BytesIO
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -23,6 +23,8 @@ else:
     ImageType = np.ndarray
     ImageTypeUint64 = np.ndarray
     ImageTypeFloat64 = np.ndarray
+
+_plot_lock = Lock()
 
 
 def determine_skew_dev(
@@ -112,7 +114,8 @@ def determine_skew_debug_images(
 ) -> tuple[np.float64 | None, list[tuple[str, ImageType]]]:
     """Calculate skew angle, and return images useful for debugging."""
     import cv2  # pylint: disable=import-outside-toplevel # noqa: PLC0415
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel # noqa: PLC0415
+    from matplotlib.backends.backend_agg import FigureCanvasAgg  # pylint: disable=import-outside-toplevel # noqa: PLC0415
+    from matplotlib.figure import Figure  # pylint: disable=import-outside-toplevel # noqa: PLC0415
 
     min_angle = np.deg2rad(min_angle) if min_angle is not None else None
     max_angle = np.deg2rad(max_angle) if max_angle is not None else None
@@ -159,12 +162,27 @@ def determine_skew_debug_images(
             else:
                 limits2.append((max_angle_limit2, min_angle_limit2))
 
-    debug_images = []
+    debug_images: list[tuple[str, ImageType]] = []
+
+    def save_plot(fig: Figure, name: str) -> None:
+        with BytesIO() as buffer:
+            FigureCanvasAgg(fig)
+            # Layout and drawing both access Matplotlib's shared font caches.
+            with _plot_lock:
+                fig.tight_layout()
+                fig.savefig(buffer, format="png", facecolor="white")
+            data = np.frombuffer(buffer.getvalue(), dtype=np.uint8)
+            plot = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            if plot is None:
+                message = "Unable to decode debug plot"
+                raise ValueError(message)
+            debug_images.append((name, plot))
 
     # Hough transform
     hspace, theta, distances = hough_line_data
     del theta, distances
-    _, axe = plt.subplots(figsize=(15, 5))
+    fig = Figure(figsize=(15, 5))
+    axe = fig.subplots()
 
     axe.imshow(
         np.log(1 + hspace),
@@ -204,18 +222,12 @@ def determine_skew_debug_images(
             color="lightblue",
         )
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-
-        debug_images.append(("hough_transform", cv2.imread(file.name)))
+    save_plot(fig, "hough_transform")
 
     # Detected lines
-    _, axe = plt.subplots(figsize=(image.shape[0] / 100, image.shape[1] / 100))
+    # Leave room for the title even on small input crops.
+    fig = Figure(figsize=(max(2, image.shape[0] / 100), max(2, image.shape[1] / 100)))
+    axe = fig.subplots()
 
     axe.imshow(image, cmap="gray")
     axe.set_ylim((image.shape[0], 0))
@@ -248,17 +260,10 @@ def determine_skew_debug_images(
                 transform_rotates_text=True,
             )
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-        image = cv2.imread(file.name)  # type: ignore[assignment]
-        debug_images.append(("detected_lines", cv2.imread(file.name)))
+    save_plot(fig, "detected_lines")
 
-    _, (axe0, axe1) = plt.subplots(1, 2, figsize=(15, 6), subplot_kw={"polar": True})
+    fig = Figure(figsize=(15, 6))
+    axe0, axe1 = fig.subplots(1, 2, subplot_kw={"polar": True})
 
     axe0.set_title("Original detected angles")
     axe1.set_title("Corrected angles")
@@ -292,17 +297,9 @@ def determine_skew_debug_images(
     fill_polar(axe0, freqs0, skew_angles0, limits2)
     fill_polar(axe1, freqs, [] if skew_angle is None else [float(skew_angle)], limits, not angle_pm_90)
 
-    plt.tight_layout()
-    with tempfile.NamedTemporaryFile(suffix=".png") as file:
-        plt.savefig(file.name)
-        try:
-            subprocess.run(["gm", "convert", "-flatten", file.name, file.name], check=True)  # noqa: S603, S607
-        except FileNotFoundError:
-            print("Install graphicsmagick to don't have transparent background")
-        image = cv2.imread(file.name)  # type: ignore[assignment]
-        debug_images.append(("polar_angles", cv2.imread(file.name)))
+    save_plot(fig, "polar_angles")
 
-    return None if skew_angle is None else np.rad2deg(skew_angle), debug_images  # type: ignore[return-value]
+    return None if skew_angle is None else np.rad2deg(skew_angle), debug_images
 
 
 def determine_skew(
