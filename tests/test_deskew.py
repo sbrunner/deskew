@@ -282,3 +282,70 @@ def test_cli_invalid_background(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     with pytest.raises(SystemExit, match="2"):
         main()
     assert not output.exists()
+
+
+def _tilt(page: NpNdarrayInt, correction: float) -> NpNdarrayInt:
+    height, width = page.shape
+    transform = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), -correction, 1)
+    return np.asarray(cv2.warpAffine(page, transform, (width, height), borderValue=255), dtype=np.uint8)
+
+
+def _ruled_page() -> NpNdarrayInt:
+    page = np.full((320, 640), 255, dtype=np.uint8)
+    for y in range(40, 300, 24):
+        page[y : y + 4, 36:604] = 0
+    return page
+
+
+def test_perpendicular_votes() -> None:
+    page = _ruled_page()
+    page[:, 100:104] = 0
+    page[:, 500:504] = 0
+    page = _tilt(page, -3)
+    angle, (_, (_, peaks, _), (original, folded)) = determine_skew_dev(page)
+    assert angle is not None
+    assert angle == pytest.approx(np.deg2rad(-3))
+    assert len(original) >= 2
+    assert folded[angle] == sum(n for a, n in original.items() if round(np.rad2deg(a)) in {-3, 87})
+    assert sum(folded.values()) == len(peaks)
+    assert determine_skew(page, min_angle=-3, max_angle=-3) == pytest.approx(-3)
+    assert determine_skew(page, angle_pm_90=True, min_angle=87, max_angle=87) == pytest.approx(87)
+
+
+def test_true_diagonal_and_empty_page() -> None:
+    assert determine_skew(_tilt(_ruled_page(), 45)) == pytest.approx(-45)
+    angle, (_, _, histograms) = determine_skew_dev(np.ones((80, 80), dtype=bool))
+    assert angle is None
+    assert histograms == ({}, {})
+
+
+def test_debug_perpendicular_diagonals() -> None:
+    # On this grid the +45 degree normal is just below pi/4 in floating point.
+    page = np.full((319, 319), 255, dtype=np.uint8)
+    for y in (0, 318):
+        cv2.line(page, (0, y), (318, 318 - y), 0, 6)
+    angle, plots = determine_skew_debug_images(page, min_deviation=180 / 1516)
+    assert angle == pytest.approx(-45)
+    lines = dict(plots)["detected_lines"]
+    blue, green, red = np.moveaxis(lines, -1, 0)
+    highlighted = (green > blue) & (green > red)
+    # Both arms of the X should be highlighted away from the intersection.
+    height, width = highlighted.shape
+    assert highlighted[: height // 3, : width // 2].any()
+    assert highlighted[: height // 3, width // 2 :].any()
+
+
+@pytest.mark.parametrize("correction", [-2.35, 0.73, 4.18, -0.36])
+def test_fine_resolution(correction: float) -> None:
+    page = _tilt(_ruled_page(), correction)
+    coarse = determine_skew(page)
+    fine = determine_skew(page, min_deviation=0.1)
+    assert fine is not None
+    assert coarse is not None
+    assert fine == pytest.approx(correction, abs=0.1)
+    assert abs(fine - correction) < abs(coarse - correction)
+
+
+@pytest.mark.parametrize("step", [200, 360, 400])
+def test_single_angle_grid(step: float) -> None:
+    assert determine_skew(_ruled_page(), min_deviation=step) == 0
