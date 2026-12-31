@@ -119,9 +119,22 @@ def determine_skew_dev(
     freqs = dict(Counter(corrected[keep]))
 
     indices = bins[keep] % period
-    votes = np.bincount(indices, minlength=period)
-    # The peaks come from hough_line_peaks by decreasing height, so a tie goes to
-    # the tallest raw peak instead of depending on the floating point angle order.
+
+    # At 45 degrees a distance bin can contain two pixel diagonals. Count the edge
+    # pixels a peak explains above its local background, so that the alternating
+    # high and low counts of the pixel grid do not look like a line. The window
+    # stays inside the 10 degrees peak suppression, a neighbouring peak would
+    # otherwise enter the background estimate.
+    rows = np.searchsorted(distances, dists[keep])
+    offsets = np.arange(-5, 6)
+    neighborhood = out[np.clip(rows[:, None] + offsets, 0, len(distances) - 1), columns[keep, None]]
+    support = neighborhood[:, abs(offsets) <= 1].sum(axis=1) - 3 * neighborhood.mean(axis=1)
+
+    # One straight border line has a huge raw count but little excess support, which is
+    # what makes it lose against the text lines. A peak without any excess votes zero,
+    # so an image without lines falls back on the tallest raw peak: hough_line_peaks
+    # returns the peaks by decreasing height and argmax takes the first one.
+    votes = np.bincount(indices, weights=np.maximum(support, 0), minlength=period)
     angle = corrected[keep][np.argmax(votes[indices])]
 
     return (
