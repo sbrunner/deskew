@@ -1,6 +1,7 @@
 # Copyright (c) 2019-2026, Stéphane Brunner
 
 import warnings
+from collections import Counter
 from io import BytesIO
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -94,10 +95,8 @@ def determine_skew_dev(
     if len(angles_peaks) == 0:
         return None, (hough_line_out, hough_line_peaks_out, ({}, {}))
 
-    freqs_original: dict[np.float64, int] = {}
-    for peak in angles_peaks:
-        freqs_original.setdefault(peak, 0)
-        freqs_original[peak] += 1
+    # Debug histograms describe the detected peaks, independently of the voting.
+    freqs_original = dict(Counter(angles_peaks))
 
     # Fold on the integer grid so the perpendicular normals of a line coincide.
     # hough_line_peaks returns angles taken from the grid, which is strictly
@@ -114,10 +113,7 @@ def determine_skew_dev(
     if not keep.any():
         return None, (hough_line_out, hough_line_peaks_out, ({}, {}))
 
-    freqs: dict[np.float64, int] = {}
-    for peak in corrected[keep]:
-        freqs.setdefault(peak, 0)
-        freqs[peak] += 1
+    freqs = dict(Counter(corrected[keep]))
 
     indices = bins[keep] % period
     votes = np.bincount(indices, minlength=period)
