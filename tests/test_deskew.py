@@ -349,3 +349,70 @@ def test_fine_resolution(correction: float) -> None:
 @pytest.mark.parametrize("step", [200, 360, 400])
 def test_single_angle_grid(step: float) -> None:
     assert determine_skew(_ruled_page(), min_deviation=step) == 0
+
+
+def test_scattered_baselines() -> None:
+    """#625: several straight borders outnumber any single fine bin of the text."""
+    page = np.full((480, 760), 255, dtype=np.uint8)
+    for i, dy in enumerate([-4, 3, -1, 1, 0, 2, -3, 0, -2, 1, 2, -2, 4, -3, 3, -1]):
+        y = 55 + i * 23
+        cv2.line(page, (40, y), (710, y + dy), 0, 2, cv2.LINE_AA)
+    page = _tilt(page, 2.35)
+    for x in range(30, 600, 125):
+        cv2.line(page, (x, 0), (x, 479), 0, 3)
+    assert determine_skew(page, min_deviation=0.1) == pytest.approx(2.35, abs=0.1)
+
+
+@pytest.mark.parametrize("rise", [0, -44, 38])
+def test_faint_text_with_scanner_border(rise: int) -> None:
+    """#746: one straight border line has a bigger raw count than all the text lines."""
+    page = np.full((512, 800), 255, dtype=np.uint8)
+    for y in range(69, 470, 23):
+        cv2.putText(
+            page,
+            f"Item {y}  amount due in March",
+            (70, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.57,
+            145,
+            2,
+            cv2.LINE_AA,
+        )
+    page = _tilt(page, -2.35)
+    cv2.line(page, (0, 30 - rise // 2), (799, 30 + rise // 2), 0, 8, cv2.LINE_AA)
+    assert determine_skew(page) == pytest.approx(-2, abs=0.5)
+    assert determine_skew(page, min_deviation=0.1) == pytest.approx(-2.35, abs=0.15)
+
+
+def test_diagonal_grid_noise() -> None:
+    """#746: dense raster detail produces many weak peaks on both diagonals."""
+    rng = np.random.default_rng(746)
+    page = np.full((480, 640), 255, dtype=np.uint8)
+    for x, y in rng.integers((10, 10), (630, 470), size=(2000, 2)):
+        cv2.circle(page, (x, y), int(rng.integers(2, 6)), 0, -1)
+    for y in (38, 438):
+        cv2.line(page, (35, y), (605, y), 0, 2)
+    page = _tilt(page, -0.62)
+    assert determine_skew(page) == pytest.approx(-1, abs=0.5)
+    assert determine_skew(page, min_deviation=0.1) == pytest.approx(-0.62, abs=0.15)
+
+
+def test_border_at_the_page_edge() -> None:
+    """#746: a border glued to the accumulator edge must not win over the text."""
+    page = np.full((512, 800), 255, dtype=np.uint8)
+    for y in range(80, 470, 24):
+        cv2.putText(
+            page,
+            f"Item {y}  amount due in March",
+            (70, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.57,
+            150,
+            2,
+            cv2.LINE_AA,
+        )
+    page = _tilt(page, -2.35)
+    page[:4] = 0
+    page[-4:] = 0
+    assert determine_skew(page) == pytest.approx(-2, abs=0.5)
+    assert determine_skew(page, min_deviation=0.1) == pytest.approx(-2.35, abs=0.15)
