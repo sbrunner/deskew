@@ -99,9 +99,12 @@ def determine_skew_dev(
     freqs_original = dict(Counter(angles_peaks))
 
     # Fold on the integer grid so the perpendicular normals of a line coincide.
-    # hough_line_peaks returns angles taken from the grid, which is strictly
-    # increasing, so searchsorted finds the column of every peak back exactly.
+    # hough_line_peaks() returns angles taken from the grid, which is strictly
+    # increasing, so searchsorted finds the column of every peak back. Checked, because a
+    # re-computed peak position would fold to the neighbouring bin without any error.
     columns = np.searchsorted(angles, angles_peaks)
+    assert columns.max() < len(angles)
+    assert np.array_equal(angles[columns], angles_peaks)
     period = 2 * num_angles if angle_pm_90 else num_angles
     bins = _angle_bins(columns, period)
     corrected = np.deg2rad(90 * bins / num_angles)
@@ -267,6 +270,8 @@ def determine_skew_debug_images(
 
     _, peaks, dists = hough_line_peaks_data
     columns = np.searchsorted(theta, peaks)
+    assert columns.max() < len(theta)
+    assert np.array_equal(theta[columns], peaks)
     bins = _angle_bins(columns, 2 * len(theta) if angle_pm_90 else len(theta))
     folded = dict(zip(peaks, np.deg2rad(90 * bins / len(theta)), strict=True))
     for line_angle, dist in zip(peaks, dists, strict=True):
