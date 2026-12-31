@@ -344,3 +344,8 @@ def test_fine_resolution(correction: float) -> None:
     assert coarse is not None
     assert fine == pytest.approx(correction, abs=0.1)
     assert abs(fine - correction) < abs(coarse - correction)
+
+
+@pytest.mark.parametrize("step", [200, 360, 400])
+def test_single_angle_grid(step: float) -> None:
+    assert determine_skew(_ruled_page(), min_deviation=step) == 0

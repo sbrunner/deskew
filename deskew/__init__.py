@@ -76,7 +76,7 @@ def determine_skew_dev(
     if not np.isfinite(min_deviation) or min_deviation <= 0:
         message = "min_deviation must be finite and positive"
         raise ValueError(message)
-    num_angles = round(np.pi / min_deviation)
+    num_angles = max(1, round(np.pi / min_deviation))
     edges = canny(_grayscale(image), sigma=sigma)  # type: ignore[no-untyped-call]
     out, angles, distances = hough_line(edges, np.linspace(-np.pi / 2, np.pi / 2, num_angles, endpoint=False))  # type: ignore[no-untyped-call]
     hough_line_out = (out, angles, distances)
@@ -85,6 +85,7 @@ def determine_skew_dev(
         out,
         angles,
         distances,
+        min_angle=max(1, round(num_angles * 10 / 180)),  # Suppress within 10 degrees, not 10 bins.
         num_peaks=num_peaks,
         threshold=0.05 * np.max(out),
     )
