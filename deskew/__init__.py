@@ -46,6 +46,16 @@ def _grayscale(image: ImageType) -> ImageType:
     return np.asarray(rgb2gray(image))
 
 
+def _angle_bins(columns: npt.NDArray[np.intp], period: int) -> npt.NDArray[np.intp]:
+    """Fold Hough columns in half-bin units, without floating point rounding.
+
+    The period is a quarter or a half turn in half bins. On a grid with an odd
+    number of angles a quarter turn falls between two bins, so the perpendicular
+    normals of a line land in the two neighbouring bins.
+    """
+    return (2 * columns + period // 2) % period - period // 2
+
+
 def determine_skew_dev(
     image: ImageType,
     sigma: float = 3.0,
@@ -88,23 +98,23 @@ def determine_skew_dev(
         freqs_original.setdefault(peak, 0)
         freqs_original[peak] += 1
 
-    angles_peaks_corrected = [
-        (a % np.pi - np.pi / 2) if angle_pm_90 else ((a + np.pi / 4) % (np.pi / 2) - np.pi / 4)
-        for a in angles_peaks
-    ]
-    angles_peaks_filtred = (
-        [a for a in angles_peaks_corrected if a >= min_angle]
-        if min_angle is not None
-        else angles_peaks_corrected
-    )
-    angles_peaks_filtred = (
-        [a for a in angles_peaks_filtred if a <= max_angle] if max_angle is not None else angles_peaks_filtred
-    )
-    if not angles_peaks_filtred:
+    # Fold on the integer grid so the perpendicular normals of a line coincide.
+    # hough_line_peaks returns angles taken from the grid, which is strictly
+    # increasing, so searchsorted finds the column of every peak back exactly.
+    columns = np.searchsorted(angles, angles_peaks)
+    period = 2 * num_angles if angle_pm_90 else num_angles
+    bins = _angle_bins(columns, period)
+    corrected = np.deg2rad(90 * bins / num_angles)
+    keep = np.ones_like(bins, dtype=bool)
+    if min_angle is not None:
+        keep &= corrected >= min_angle
+    if max_angle is not None:
+        keep &= corrected <= max_angle
+    if not keep.any():
         return None, (hough_line_out, hough_line_peaks_out, ({}, {}))
 
     freqs: dict[np.float64, int] = {}
-    for peak in angles_peaks_filtred:
+    for peak in corrected[keep]:
         freqs.setdefault(peak, 0)
         freqs[peak] += 1
 
@@ -200,7 +210,7 @@ def determine_skew_debug_images(
 
     # Hough transform
     hspace, theta, distances = hough_line_data
-    del theta, distances
+    del distances
     fig = Figure(figsize=(15, 5))
     axe = fig.subplots()
 
@@ -261,15 +271,13 @@ def determine_skew_debug_images(
     axe.set_axis_off()
     axe.set_title("Detected lines")
 
-    for _, line_angle, dist in zip(*hough_line_peaks_data, strict=False):
+    _, peaks, dists = hough_line_peaks_data
+    columns = np.searchsorted(theta, peaks)
+    bins = _angle_bins(columns, 2 * len(theta) if angle_pm_90 else len(theta))
+    folded = dict(zip(peaks, np.deg2rad(90 * bins / len(theta)), strict=True))
+    for line_angle, dist in zip(peaks, dists, strict=True):
         (coord0x, coord0y) = dist * np.array([np.cos(line_angle), np.sin(line_angle)])
-        angle2 = (
-            (line_angle % np.pi - np.pi / 2)
-            if angle_pm_90
-            else ((line_angle + np.pi / 4) % (np.pi / 2) - np.pi / 4)
-        )
-        diff = float(abs(angle2 - skew_angle)) if skew_angle is not None else 999.0
-        if diff < 0.001:
+        if folded[line_angle] == skew_angle:
             axe.axline(
                 (coord0x, coord0y),
                 slope=np.tan(line_angle + np.pi / 2),
@@ -297,12 +305,12 @@ def determine_skew_debug_images(
 
     def fill_polar(
         axe: "matplotlib.projections.polar.PolarAxes",
-        freqs: dict[np.float64, int],
+        points: list[tuple[np.float64, int]],
         angles: list[float],
         limits: list[tuple[float, float]],
         half: bool = False,
     ) -> None:
-        axe.scatter(list(freqs.keys()), list(freqs.values()))
+        axe.scatter([a for a, _ in points], [count for _, count in points])
         axe.set_theta_zero_location("N")
         axe.grid(visible=True)
         if half:
@@ -321,8 +329,11 @@ def determine_skew_debug_images(
             if limit_max != np.pi / 2 and (not half or -np.pi / 4 < limit_max < np.pi / 4):
                 axe.axvline(limit_max)
 
-    fill_polar(axe0, freqs0, skew_angles0, limits2)
-    fill_polar(axe1, freqs, [] if skew_angle is None else [float(skew_angle)], limits, not angle_pm_90)
+    # Keep the horizontal and the vertical contributions separate in the plot even
+    # when both normals vote for the same corrected angle.
+    points = [(folded[a], n) for a, n in freqs0.items() if folded[a] in freqs]
+    fill_polar(axe0, list(freqs0.items()), skew_angles0, limits2)
+    fill_polar(axe1, points, [] if skew_angle is None else [float(skew_angle)], limits, not angle_pm_90)
 
     save_plot(fig, "polar_angles")
 
