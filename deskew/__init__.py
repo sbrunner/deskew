@@ -118,14 +118,11 @@ def determine_skew_dev(
         freqs.setdefault(peak, 0)
         freqs[peak] += 1
 
-    sorted_keys = sorted(freqs.keys(), key=freqs.get, reverse=True)  # type: ignore[arg-type]
-    max_freq = freqs[sorted_keys[0]]
-
-    angle = None
-    for sorted_key in sorted_keys:
-        if freqs[sorted_key] == max_freq:
-            angle = sorted_key
-            break
+    indices = bins[keep] % period
+    votes = np.bincount(indices, minlength=period)
+    # The peaks come from hough_line_peaks by decreasing height, so a tie goes to
+    # the tallest raw peak instead of depending on the floating point angle order.
+    angle = corrected[keep][np.argmax(votes[indices])]
 
     return (
         angle,

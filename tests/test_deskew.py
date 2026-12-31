@@ -333,3 +333,14 @@ def test_debug_perpendicular_diagonals() -> None:
     height, width = highlighted.shape
     assert highlighted[: height // 3, : width // 2].any()
     assert highlighted[: height // 3, width // 2 :].any()
+
+
+@pytest.mark.parametrize("correction", [-2.35, 0.73, 4.18, -0.36])
+def test_fine_resolution(correction: float) -> None:
+    page = _tilt(_ruled_page(), correction)
+    coarse = determine_skew(page)
+    fine = determine_skew(page, min_deviation=0.1)
+    assert fine is not None
+    assert coarse is not None
+    assert fine == pytest.approx(correction, abs=0.1)
+    assert abs(fine - correction) < abs(coarse - correction)
