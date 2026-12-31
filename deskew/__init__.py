@@ -126,9 +126,10 @@ def determine_skew_dev(
     # stays inside the 10 degrees peak suppression, a neighbouring peak would
     # otherwise enter the background estimate.
     rows = np.searchsorted(distances, dists[keep])
-    offsets = np.arange(-5, 6)
-    neighborhood = out[np.clip(rows[:, None] + offsets, 0, len(distances) - 1), columns[keep, None]]
-    support = neighborhood[:, abs(offsets) <= 1].sum(axis=1) - 3 * neighborhood.mean(axis=1)
+    row_offsets = np.arange(-5, 6)
+    neighborhood = out[np.clip(rows[:, None] + row_offsets, 0, len(distances) - 1), columns[keep, None]]
+    center = np.abs(row_offsets) <= 1
+    support = neighborhood[:, center].sum(axis=1) - center.sum() * neighborhood.mean(axis=1)
 
     # One straight border line has a huge raw count but little excess support, which is
     # what makes it lose against the text lines. A peak without any excess votes zero,
