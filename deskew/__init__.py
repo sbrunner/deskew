@@ -125,6 +125,9 @@ def determine_skew_dev(
     # high and low counts of the pixel grid do not look like a line. The window
     # stays inside the 10 degrees peak suppression, a neighbouring peak would
     # otherwise enter the background estimate.
+    # The window is clamped at the accumulator edges, which repeats the edge row in the
+    # background estimate: a border drawn on the first row of the page votes no better than
+    # the same border in the middle. test_border_at_the_page_edge keeps that visible.
     rows = np.searchsorted(distances, dists[keep])
     row_offsets = np.arange(-5, 6)
     neighborhood = out[np.clip(rows[:, None] + row_offsets, 0, len(distances) - 1), columns[keep, None]]

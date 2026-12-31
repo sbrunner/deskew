@@ -395,3 +395,24 @@ def test_diagonal_grid_noise() -> None:
     page = _tilt(page, -0.62)
     assert determine_skew(page) == pytest.approx(-1, abs=0.5)
     assert determine_skew(page, min_deviation=0.1) == pytest.approx(-0.62, abs=0.15)
+
+
+def test_border_at_the_page_edge() -> None:
+    """#746: a border glued to the accumulator edge must not win over the text."""
+    page = np.full((512, 800), 255, dtype=np.uint8)
+    for y in range(80, 470, 24):
+        cv2.putText(
+            page,
+            f"Item {y}  amount due in March",
+            (70, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.57,
+            150,
+            2,
+            cv2.LINE_AA,
+        )
+    page = _tilt(page, -2.35)
+    page[:4] = 0
+    page[-4:] = 0
+    assert determine_skew(page) == pytest.approx(-2, abs=0.5)
+    assert determine_skew(page, min_deviation=0.1) == pytest.approx(-2.35, abs=0.15)
