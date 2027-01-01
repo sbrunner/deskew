@@ -1,5 +1,5 @@
 c2cciutils==1.8.1
-poetry==2.5.2
+poetry==2.5.3
 pre-commit==4.7.0
 poetry-plugin-export==1.10.2
 importlib-metadata<10.2.1
