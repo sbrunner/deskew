@@ -26,7 +26,10 @@ scikit-image = "0.26.0"
 opencv-python-headless = { version = "5.1.0.95", optional = true }
 matplotlib = { version = "3.11.2", optional = true }
 
+pypdfium2 = { version = ">=5,<6", optional = true }
+
 [tool.poetry.extras]
+pdf = ["pypdfium2"]
 debug_images = ["opencv-python-headless", "matplotlib"]
 
 [tool.poetry.group.dev.dependencies]
@@ -88,6 +91,7 @@ repository = "https://github.com/sbrunner/deskew"
 deskew = "deskew.cli:main"
 
 [project.optional-dependencies]
+pdf = ["pypdfium2>=5,<6"]
 debug_images = ["opencv-python-headless", "matplotlib"]
 
 [build-system]

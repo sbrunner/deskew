@@ -40,6 +40,22 @@ Deskew an image:
 deskew --output output.png input.png
 ```
 
+For scanned PDFs, install the optional PDF extra. Without an output path
+the CLI prints an angle for each page. To write a corrected scan, choose
+a separate PDF file:
+
+```bash
+pip install "deskew[pdf]"
+deskew scan.pdf
+deskew --output corrected.pdf scan.pdf
+```
+
+Pages are rendered at 144 dpi and corrected independently. Each result
+is centered and scaled to fit the original page size. Rotated corners
+default to white. Use `--background r,g,b` to change their color.
+The output is an image-only PDF. It does not retain searchable text,
+vector objects, forms, links, or document metadata. Keep the original.
+
 ## Lib usage
 
 With scikit-image:
