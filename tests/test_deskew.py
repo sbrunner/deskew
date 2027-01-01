@@ -416,3 +416,41 @@ def test_border_at_the_page_edge() -> None:
     page[-4:] = 0
     assert determine_skew(page) == pytest.approx(-2, abs=0.5)
     assert determine_skew(page, min_deviation=0.1) == pytest.approx(-2.35, abs=0.15)
+
+
+def test_multipage_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdf = pytest.importorskip("pypdfium2")
+    source, output = tmp_path / "scan.PDF", tmp_path / "corrected.pdf"
+    ruled = Image.fromarray(_ruled_page()).convert("RGB")
+    tilted = ruled.rotate(3, fillcolor="white")
+    blank = Image.new("RGB", (320, 640), "white")
+    tilted.save(source, save_all=True, append_images=[blank], resolution=144)
+
+    monkeypatch.setattr(sys, "argv", ["deskew", str(source)])
+    main()
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert float(lines[0].split()[-1]) == pytest.approx(-3, abs=0.5)
+    assert lines[1].endswith("None")
+
+    monkeypatch.setattr(sys, "argv", ["deskew", "-o", str(output), str(source)])
+    main()
+    with pdf.PdfDocument(output) as result:
+        assert len(result) == 2
+        assert result[0].get_size() == (320, 160)
+        assert result[1].get_size() == (160, 320)
+        image = result[0].render(scale=2)
+        assert determine_skew(image.to_numpy()) == pytest.approx(0, abs=0.5)
+        empty = result[1].render()
+        assert np.all(empty.to_numpy() == 255)
+
+
+def test_pdf_requires_separate_pdf_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "scan.pdf"
+    for output in (source, tmp_path / "scan.png"):
+        monkeypatch.setattr(sys, "argv", ["deskew", "-o", str(output), str(source)])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
