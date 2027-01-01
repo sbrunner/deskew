@@ -274,7 +274,7 @@ wheels = [
 
 [[package]]
 name = "githubkit"
-version = "0.18.1"
+version = "0.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -284,9 +284,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b4/7a/668f8c47bee6bdb418982c9022138490d77224192ff6bd1dc8ca79d44d45/githubkit-0.18.1.tar.gz", hash = "sha256:496aa3b732cc3971ed749a46f72973d84983d91e8cf7756d88f34dde226f1edb", size = 34756, upload-time = "2026-12-24T12:57:59.05Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/b5/6dcd25a36dfa004831ea782016ad097e8135a88962cdd23b92b78fb81057/githubkit-0.18.2.tar.gz", hash = "sha256:71dc1954b8e7773ef9003b533cb28499afc1bd69dade1c48408cdf298320e67f", size = 36802, upload-time = "2026-12-30T12:49:55.821Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/41/0d/785f2f49d015f5b734e13dc2cfccd0d9c11cfb7cf23de213f28052e61d9f/githubkit-0.18.1-py3-none-any.whl", hash = "sha256:78acc08900a5df54d30c2f1f924c1684cdea69495668174480203e1db79ec402", size = 43854, upload-time = "2026-12-24T12:57:58.215Z" },
+    { url = "https://files.pythonhosted.org/packages/36/bd/e8a145c382964fc7bef411a3cbfbb978fcc529d7735529d58cab667f1cdb/githubkit-0.18.2-py3-none-any.whl", hash = "sha256:0bc5175df7b0a70ab4ba862d677d33a7e6d99493ed738ee90d2b8f2e37ceced8", size = 45913, upload-time = "2026-12-30T12:49:54.941Z" },
 ]
 
 [[package]]
