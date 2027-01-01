@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2026, Stéphane Brunner
+# Copyright (c) 2019-2027, Stéphane Brunner
 
 import sys
 from concurrent.futures import ThreadPoolExecutor
